@@ -1,458 +1,181 @@
-const SHEET_NAME = 'Attendance_Log';
-const MATRIX_SHEET_NAME = 'Attendance_Matrix';
-
-const GUIDE_CODES = {
-  'GHB':   { guide: 'G.Hima Bindu',            batchNo: 'Batch 1',  empCode: '1578' },
-  'DKK':   { guide: 'D.Kishore Kumar',         batchNo: 'Batch 2',  empCode: '1609' },
-  'SSC':   { guide: 'S.Sai Charan',            batchNo: 'Batch 3',  empCode: '1530' },
-  'NPR':   { guide: 'N.S.Poornachandra Rao',   batchNo: 'Batch 4',  empCode: '1419' },
-  'SMK5':  { guide: 'A.Surya Manikantha',      batchNo: 'Batch 5',  empCode: '1479' },
-  'BPK':   { guide: 'B.Prasanna Kumar',        batchNo: 'Batch 6',  empCode: '1544' },
-  'MCK':   { guide: 'M.Chandrakanth',          batchNo: 'Batch 7',  empCode: '1418' },
-  'VVNPR': { guide: 'Dr.V.V.N Prabhakara Rao', batchNo: 'Batch 8',  empCode: '1606' },
-  'GJ':    { guide: 'G.Jyoti',                 batchNo: 'Batch 9',  empCode: '1540' },
-  'SMK10': { guide: 'A.Surya Manikantha',      batchNo: 'Batch 10', empCode: '1479' },
-  'MSNK':  { guide: 'M.S.Naga Kanya',          batchNo: 'Batch 11', empCode: 'MSNK' }
-};
-
-const TEACHER_EMP_CODE = '1479'; // Class Teacher Employee Code
-
-function doGet(e) {
-  const action = (e && e.parameter && e.parameter.action) || '';
-  if (action === 'student') {
-    const rollNo = String((e.parameter && e.parameter.rollNo) || '').trim().toUpperCase();
-    const data = getStudentAttendanceSummary_(rollNo);
-    return ContentService
-      .createTextOutput(JSON.stringify(data))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-
-  return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle('Civil Fourth Year Attendance')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
-}
-
-function ensureSheet_() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  let sheet = ss.getSheetByName(SHEET_NAME);
-  if (!sheet) {
-    sheet = ss.insertSheet(SHEET_NAME);
-    sheet.appendRow([
-      'Log ID', 'Date', 'Faculty Guide', 'Batch No',
-      'Roll No', 'Student Name', 'Status (Present/Absent)', 'Remarks',
-      'Submitted By (Code/Email)', 'Submitted At'
-    ]);
-    sheet.setFrozenRows(1);
-  } else {
-    ensureAuditColumns_(sheet);
-  }
-  return sheet;
-}
-
-function ensureAuditColumns_(sheet) {
-  const lastCol = Math.max(sheet.getLastColumn(), 1);
-  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
-  if (!headers[8]) sheet.getRange(1, 9).setValue('Submitted By (Code/Email)');
-  if (!headers[9]) sheet.getRange(1, 10).setValue('Submitted At');
-}
-
-function getCallerEmailBestEffort_() {
-  try {
-    const email = Session.getActiveUser().getEmail();
-    return email ? String(email).trim() : '';
-  } catch (e) {
-    return '';
-  }
-}
-
-function formatDateOffset_(daysOffset) {
-  const d = new Date();
-  d.setDate(d.getDate() + daysOffset);
-  return Utilities.formatDate(d, Session.getScriptTimeZone(), 'yyyy-MM-dd');
-}
-
-function todayStr_() {
-  return formatDateOffset_(0);
-}
-
-function yesterdayStr_() {
-  return formatDateOffset_(-1);
-}
-
-function normalizeDate_(val) {
-  if (val instanceof Date) {
-    return Utilities.formatDate(val, Session.getScriptTimeZone(), 'yyyy-MM-dd');
-  }
-  return String(val || '').trim().slice(0, 10);
-}
-
-function buildStatusForDate_(values, targetDate) {
-  const keys = Object.keys(GUIDE_CODES);
-  return keys.map(k => {
-    const info = GUIDE_CODES[k];
-    const matched = values.filter(r =>
-      normalizeDate_(r[1]) === targetDate &&
-      String(r[2] || '').trim() === info.guide &&
-      String(r[3] || '').trim() === info.batchNo
-    );
-    const present = matched.filter(r => String(r[6] || '').trim().toUpperCase() === 'PRESENT').length;
-    const absent = matched.filter(r => String(r[6] || '').trim().toUpperCase() === 'ABSENT').length;
-    return {
-      key: k,
-      batchNo: info.batchNo,
-      guide: info.guide,
-      posted: matched.length > 0,
-      present: present,
-      absent: absent
-    };
-  });
-}
-
-function getPublicStatusOverview() {
-  const sheet = ensureSheet_();
-  const today = todayStr_();
-  const yesterday = yesterdayStr_();
-  const values = sheet.getLastRow() >= 2
-    ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 8).getValues()
-    : [];
-
-  return {
-    today: today,
-    yesterday: yesterday,
-    todayStatus: buildStatusForDate_(values, today),
-    yesterdayStatus: buildStatusForDate_(values, yesterday)
-  };
-}
-
-function verifyAccess(role, batchKey, empCode) {
-  const code = String(empCode || '').trim().toUpperCase();
-  if (role === 'teacher') {
-    if (code === String(TEACHER_EMP_CODE).trim().toUpperCase()) {
-      return { ok: true, role: 'teacher', today: todayStr_() };
+<!DOCTYPE html>
+<html lang="te">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Civil Fourth Year Attendance — Student Check</title>
+  <style>
+    :root {
+      --bg: #f1f5f9; --card: #ffffff; --primary: #1e3a8a; --accent: #2563eb;
+      --text: #0f172a; --muted: #64748b; --border: #e2e8f0;
+      --ok-bg: #dcfce7; --ok-text: #166534; --abs-bg: #fee2e2; --abs-text: #991b1b;
+      --warn-bg: #fef3c7; --warn-text: #92400e;
     }
-    return { ok: false, error: 'Invalid Class Teacher Employee Code' };
-  }
-  const entry = GUIDE_CODES[String(batchKey || '').trim().toUpperCase()];
-  if (entry && entry.empCode.toUpperCase() === code) {
-    return {
-      ok: true,
-      role: 'guide',
-      key: String(batchKey).trim().toUpperCase(),
-      guide: entry.guide,
-      batchNo: entry.batchNo,
-      today: todayStr_()
-    };
-  }
-  return { ok: false, error: 'Batch Code & Employee Code match కాలేదు' };
-}
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); }
+    header {
+      background: var(--primary); color: #fff; padding: 16px 18px;
+      text-align: center;
+    }
+    header h1 { margin: 0; font-size: 18px; }
+    header small { opacity: .9; font-size: 12px; }
+    .wrap { max-width: 860px; margin: 18px auto; padding: 0 14px 48px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 16px; margin-bottom: 14px;
+    }
+    .roll-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px;
+      margin-top: 10px; max-height: 240px; overflow-y: auto; padding-right: 4px;
+    }
+    .roll-btn {
+      border: 1px solid var(--border); background: #f8fafc; color: var(--text);
+      padding: 9px 6px; border-radius: 10px; font-weight: 700; font-size: 12px; cursor: pointer;
+    }
+    .roll-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-top: 12px; }
+    .stat { border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: #f8fafc; }
+    .stat .lbl { font-size: 12px; color: var(--muted); }
+    .stat .val { font-size: 20px; font-weight: 800; margin-top: 4px; }
+    .pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; }
+    .p { background: var(--ok-bg); color: var(--ok-text); }
+    .a { background: var(--abs-bg); color: var(--abs-text); }
+    .n { background: var(--warn-bg); color: var(--warn-text); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+    th, td { padding: 8px 6px; border-bottom: 1px solid var(--border); text-align: left; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Civil Fourth Year Attendance</h1>
+    <small>Sir C.R. Reddy College of Engineering (A), Eluru • Student Status Check</small>
+  </header>
 
-function isBatchDatePosted_(sheet, guide, batchNo, dateStr) {
-  if (sheet.getLastRow() < 2) return false;
-  const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 8).getValues();
-  return values.some(r =>
-    normalizeDate_(r[1]) === dateStr &&
-    String(r[2] || '').trim() === guide &&
-    String(r[3] || '').trim() === batchNo
-  );
-}
+  <div class="wrap">
+    <div class="card">
+      <strong>మీ Roll Number క్లిక్ చేయండి:</strong>
+      <div class="roll-grid" id="rollGrid"></div>
+    </div>
 
-function saveAttendance(payload, submittedByLabel) {
-  const sheet = ensureSheet_();
-  const dateStr = normalizeDate_(payload.date);
-  const remarks = String(payload.remarks || '').trim();
-  const submittedAt = new Date();
-  const callerEmail = getCallerEmailBestEffort_();
-  const actor = callerEmail ? `${submittedByLabel || ''} (${callerEmail})` : (submittedByLabel || '');
+    <div class="card" id="resultCard" style="display:none;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div>
+          <h2 id="stuName" style="margin:0;font-size:18px;">-</h2>
+          <div id="stuMeta" style="font-size:13px;color:#64748b;">-</div>
+        </div>
+        <span id="stuPctBadge" class="pill p">0%</span>
+      </div>
 
-  const rows = (payload.records || []).map(r => [
-    'ATT-' + Utilities.getUuid().slice(0, 8),
-    dateStr,
-    payload.guide,
-    payload.batchNo,
-    r.rollNo,
-    r.name,
-    r.status,
-    remarks,
-    actor,
-    submittedAt
-  ]);
+      <div class="stats">
+        <div class="stat">
+          <div class="lbl">Today (<span id="todayLbl">-</span>)</div>
+          <div class="val" id="todayVal">-</div>
+        </div>
+        <div class="stat">
+          <div class="lbl">Yesterday (<span id="yestLbl">-</span>)</div>
+          <div class="val" id="yestVal">-</div>
+        </div>
+        <div class="stat">
+          <div class="lbl">Attendance %</div>
+          <div class="val" id="pctVal">-</div>
+        </div>
+        <div class="stat">
+          <div class="lbl">Present / Total Days</div>
+          <div class="val" id="countVal">-</div>
+        </div>
+      </div>
 
-  if (rows.length > 0) {
-    const startRow = sheet.getLastRow() + 1;
-    sheet.getRange(startRow, 1, rows.length, rows[0].length).setValues(rows);
-  }
+      <div id="msgBox" style="margin-top:10px;font-size:13px;color:#475569;"></div>
 
-  rebuildAttendanceMatrix();
-  return { ok: true, savedCount: rows.length, date: dateStr };
-}
+      <table>
+        <thead><tr><th>Date</th><th>Status</th></tr></thead>
+        <tbody id="histBody"></tbody>
+      </table>
+    </div>
+  </div>
 
-function secureSaveAttendance(auth, payload) {
-  const check = verifyAccess('guide', auth.batchKey, auth.empCode);
-  if (!check.ok) throw new Error(check.error);
+  <script>
+    const API_URL = "https://script.google.com/macros/s/AKfycbzcVb89v4fzr64HN2NHR152vNwX7zYfzlrlCLUr8X9E71Pdl8xsa2GN6sVE9JlewLHA3Q/exec";
 
-  const dateStr = normalizeDate_(payload.date);
-  const today = todayStr_();
+    const STUDENTS = [
+      ["23B81A0101","G V LAKSHMANA SAI CHARAN","Batch 10"],["23B81A0102","KANUKOLLU SRILATHA","Batch 2"],
+      ["23B81A0103","KONAGALA ANU","Batch 2"],["23B81A0104","K DURGA NAGESWARA RAO","Batch 11"],
+      ["23B81A0105","MALINTI SUKANYA","Batch 2"],["23B81A0106","MALLABATTULA SAI VENKAT","Batch 3"],
+      ["23B81A0107","M NUKESH GOVINDA","Batch 3"],["23B81A0108","TANNA VIGNESH","Batch 8"],
+      ["23B81A0109","VEERLA SPANDHANA","Batch 8"],["24B85A0101","B CHINNA VAGYA NAIK","Batch 9"],
+      ["24B85A0102","BANJU DHILESWARI","Batch 9"],["24B85A0103","BETHA VENKATA RAMCHARAN","Batch 1"],
+      ["24B85A0104","CHEEPURUPALLI YOGESH","Batch 10"],["24B85A0105","DUGGEMPUDI KONDA REDDY","Batch 5"],
+      ["24B85A0106","EDARA SAI KRISHNA","Batch 7"],["24B85A0107","GADDAM YASWANTH SAI","Batch 7"],
+      ["24B85A0108","GHANTASALA ARUN KRANTH","Batch 11"],["24B85A0109","GIRI BALASURESH","Batch 11"],
+      ["24B85A0110","GOTTIPATI VISHNU VARDHAN","Batch 6"],["24B85A0111","GUBBALA ASHOK KUMAR","Batch 7"],
+      ["24B85A0112","I UDAYA NAGESWARA RAO","Batch 6"],["24B85A0113","KANURI JAGAN","Batch 10"],
+      ["24B85A0114","KARASU SAI KIRAN","Batch 1"],["24B85A0115","KASIREDDI YASWANTH","Batch 4"],
+      ["24B85A0116","KOTA ANUSHA","Batch 1"],["24B85A0117","KOTTAPALLI LOKESH","Batch 11"],
+      ["24B85A0118","MAILAPALLI SAVITRI","Batch 6"],["24B85A0119","MANCHALA RAJESH","Batch 1"],
+      ["24B85A0121","NALLAMOTHU JEEVAN BABU","Batch 9"],["24B85A0122","N DHANUMJAYA RAO","Batch 4"],
+      ["24B85A0123","NARAGANI KISHORE KUMAR","Batch 7"],["24B85A0124","NOWDU KUMAR KARTHIK","Batch 8"],
+      ["24B85A0125","PANGA SANTOSH","Batch 4"],["24B85A0126","PATHAKAKULA PRAVEEN","Batch 4"],
+      ["24B85A0127","PATHIVADA NAVEEN","Batch 11"],["24B85A0128","PEDDINTI DINESH","Batch 4"],
+      ["24B85A0129","PENDYALA DEVI KALYAN","Batch 9"],["24B85A0130","PILLA ANIL KUMAR","Batch 10"],
+      ["24B85A0131","POIBA BHUMIKA","Batch 6"],["24B85A0132","P G SANKAR SAI CHARAN","Batch 8"],
+      ["24B85A0133","PUSHADAPU AMARNADH","Batch 5"],["24B85A0134","REGANDLA SRIHARI","Batch 5"],
+      ["24B85A0135","SAYYAD MOBEENA","Batch 5"],["24B85A0136","SIVAKOTI GANABABU","Batch 2"],
+      ["24B85A0137","TAMMINANA ABHIRAM","Batch 5"],["24B85A0138","TUMMA RAKESH KUMAR","Batch 3"],
+      ["24B85A0139","TUMPALA MADHU KUMAR","Batch 10"],["24B85A0140","VASA KARTHIKEYA","Batch 7"],
+      ["24B85A0141","VENDRAPU TARUN","Batch 6"],["24B85A0142","Y SHANMUKH KUMAR","Batch 2"],
+      ["24B85A0143","YALLA VAMSI","Batch 3"],["24B85A0144","YELETI DURGA BHAVANI","Batch 9"],
+      ["24B85A0145","BOPPANA VENKATA KRISHNA","Batch 3"]
+    ];
 
-  if (!dateStr) throw new Error('Date అవసరం.');
-  if (dateStr > today) throw new Error('భవిష్యత్తు తేదీలకు (Future dates) అటెండెన్స్ వేయలేరు.');
+    const grid = document.getElementById("rollGrid");
+    STUDENTS.forEach(([roll, name, batch]) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "roll-btn";
+      btn.id = "r_" + roll;
+      btn.textContent = roll;
+      btn.onclick = () => selectStudent(roll, name, batch);
+      grid.appendChild(btn);
+    });
 
-  const lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try {
-    const sheet = ensureSheet_();
-    if (isBatchDatePosted_(sheet, check.guide, check.batchNo, dateStr)) {
-      throw new Error('ఈ తేదీకి అటెండెన్స్ ఇప్పటికే పోస్ట్ అయింది (Locked). మార్పుల కోసం Class Teacher ని సంప్రదించండి.');
+    function statusPill(st) {
+      const low = String(st || "").toLowerCase();
+      if (low === "present" || low === "p") return `<span class="pill p">Present</span>`;
+      if (low === "absent" || low === "a") return `<span class="pill a">Absent</span>`;
+      return `<span class="pill n">Not Marked</span>`;
     }
 
-    payload.guide = check.guide;
-    payload.batchNo = check.batchNo;
-    return saveAttendance(payload, `EMP:${String(auth.empCode || '').trim().toUpperCase()}`);
-  } finally {
-    lock.releaseLock();
-  }
-}
+    async function selectStudent(roll, name, batch) {
+      document.querySelectorAll(".roll-btn").forEach(b => b.classList.remove("active"));
+      document.getElementById("r_" + roll).classList.add("active");
 
-function secureFacultyDashboard(auth, selectedDate) {
-  const check = verifyAccess('guide', auth.batchKey, auth.empCode);
-  if (!check.ok) throw new Error(check.error);
+      document.getElementById("resultCard").style.display = "block";
+      document.getElementById("stuName").textContent = name;
+      document.getElementById("stuMeta").textContent = `${roll} • ${batch}`;
+      document.getElementById("msgBox").textContent = "Loading live attendance...";
 
-  const sheet = ensureSheet_();
-  const targetDate = normalizeDate_(selectedDate) || todayStr_();
-  const values = sheet.getLastRow() >= 2
-    ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 8).getValues()
-    : [];
+      try {
+        const res = await fetch(`${API_URL}?action=student&rollNo=${encodeURIComponent(roll)}`);
+        const data = await res.json();
 
-  const mine = values
-    .filter(r => String(r[2] || '').trim() === check.guide && String(r[3] || '').trim() === check.batchNo)
-    .map(r => ({
-      logId: String(r[0] || ''),
-      date: normalizeDate_(r[1]),
-      guide: String(r[2] || ''),
-      batchNo: String(r[3] || ''),
-      rollNo: String(r[4] || ''),
-      name: String(r[5] || ''),
-      status: String(r[6] || ''),
-      remarks: String(r[7] || '')
-    }));
+        document.getElementById("todayLbl").textContent = data.todayDate || "Today";
+        document.getElementById("yestLbl").textContent = data.yesterdayDate || "Yesterday";
+        document.getElementById("todayVal").innerHTML = statusPill(data.todayStatus);
+        document.getElementById("yestVal").innerHTML = statusPill(data.yesterdayStatus);
+        document.getElementById("pctVal").textContent = `${data.percentage ?? 0}%`;
+        document.getElementById("countVal").textContent = `${data.presentCount ?? 0} / ${data.totalDays ?? 0}`;
+        document.getElementById("stuPctBadge").textContent = `${data.percentage ?? 0}%`;
+        document.getElementById("msgBox").textContent = data.guide ? `Guide: ${data.guide}` : "";
 
-  return {
-    today: todayStr_(),
-    selectedDate: targetDate,
-    isSelectedDatePosted: mine.some(r => r.date === targetDate),
-    isTodayPosted: mine.some(r => r.date === todayStr_()),
-    history: mine.reverse()
-  };
-}
-
-function secureTeacherDashboard(teacherEmpCode, selectedDate) {
-  const check = verifyAccess('teacher', '', teacherEmpCode);
-  if (!check.ok) throw new Error(check.error);
-
-  const sheet = ensureSheet_();
-  const targetDate = normalizeDate_(selectedDate) || todayStr_();
-  const values = sheet.getLastRow() >= 2
-    ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 8).getValues()
-    : [];
-
-  const rows = [];
-  values.forEach((r, idx) => {
-    const d = normalizeDate_(r[1]);
-    if (d === targetDate) {
-      rows.push({
-        rowIndex: idx + 2,
-        logId: String(r[0] || ''),
-        date: d,
-        guide: String(r[2] || ''),
-        batchNo: String(r[3] || ''),
-        rollNo: String(r[4] || ''),
-        name: String(r[5] || ''),
-        status: String(r[6] || ''),
-        remarks: String(r[7] || '')
-      });
-    }
-  });
-
-  return { today: todayStr_(), date: targetDate, rows: rows };
-}
-
-function secureTeacherUpdateBatch(teacherEmpCode, dateStr, batchKey, updates, remarks) {
-  const check = verifyAccess('teacher', '', teacherEmpCode);
-  if (!check.ok) throw new Error(check.error);
-
-  const entry = GUIDE_CODES[String(batchKey || '').trim().toUpperCase()];
-  if (!entry) throw new Error('Invalid batch.');
-
-  const targetDate = normalizeDate_(dateStr);
-  const lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try {
-    const sheet = ensureSheet_();
-    const lastRow = sheet.getLastRow();
-    const statusMap = {};
-    (updates || []).forEach(u => { statusMap[String(u.rollNo).trim()] = u.status; });
-
-    let updatedCount = 0;
-    if (lastRow >= 2) {
-      const range = sheet.getRange(2, 1, lastRow - 1, 10);
-      const data = range.getValues();
-      const callerEmail = getCallerEmailBestEffort_();
-      const actor = callerEmail
-        ? `TEACHER:${String(teacherEmpCode).trim().toUpperCase()} (${callerEmail})`
-        : `TEACHER:${String(teacherEmpCode).trim().toUpperCase()}`;
-
-      for (let i = 0; i < data.length; i++) {
-        const d = normalizeDate_(data[i][1]);
-        const g = String(data[i][2] || '').trim();
-        const b = String(data[i][3] || '').trim();
-        const roll = String(data[i][4] || '').trim();
-        if (d === targetDate && g === entry.guide && b === entry.batchNo) {
-          if (statusMap[roll]) data[i][6] = statusMap[roll];
-          if (remarks !== undefined) data[i][7] = String(remarks || '').trim();
-          data[i][8] = actor;
-          data[i][9] = new Date();
-          updatedCount++;
-        }
+        const hist = data.history || [];
+        document.getElementById("histBody").innerHTML = hist.length
+          ? hist.map(h => `<tr><td>${h.date}</td><td>${statusPill(h.status)}</td></tr>`).join("")
+          : `<tr><td colspan="2">ఇంకా అటెండెన్స్ రికార్డులు లేవు.</td></tr>`;
+      } catch (err) {
+        document.getElementById("msgBox").textContent =
+          "Live sheet fetch బ్లాక్ అయింది (CORS/Access). Apps Script Web App 'Who has access: Anyone' లో ఉందో లేదో చెక్ చేయండి.";
       }
-      if (updatedCount > 0) range.setValues(data);
     }
-
-    if (updatedCount === 0 && updates && updates.length > 0) {
-      const callerEmail = getCallerEmailBestEffort_();
-      const actor = callerEmail
-        ? `TEACHER:${String(teacherEmpCode).trim().toUpperCase()} (${callerEmail})`
-        : `TEACHER:${String(teacherEmpCode).trim().toUpperCase()}`;
-      const now = new Date();
-      const newRows = updates.map(u => [
-        'ATT-' + Utilities.getUuid().slice(0, 8),
-        targetDate,
-        entry.guide,
-        entry.batchNo,
-        u.rollNo,
-        u.name,
-        u.status,
-        String(remarks || '').trim(),
-        actor,
-        now
-      ]);
-      sheet.getRange(sheet.getLastRow() + 1, 1, newRows.length, newRows[0].length).setValues(newRows);
-      updatedCount = newRows.length;
-    }
-
-    rebuildAttendanceMatrix();
-    return { ok: true, updatedCount: updatedCount };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-function rebuildAttendanceMatrix() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const studentsSheet = ss.getSheetByName('Students');
-  const logSheet = ss.getSheetByName(SHEET_NAME);
-  if (!studentsSheet || !logSheet) return;
-
-  let matrixSheet = ss.getSheetByName(MATRIX_SHEET_NAME);
-  if (!matrixSheet) {
-    matrixSheet = ss.insertSheet(MATRIX_SHEET_NAME);
-  }
-
-  const sLast = studentsSheet.getLastRow();
-  if (sLast < 2) return;
-
-  // Students tab: Batch No (A), Faculty Guide (B), Guide Initials (C), Roll No (D), Student Name (E)
-  const studentRows = studentsSheet.getRange(2, 1, sLast - 1, 5).getValues()
-    .filter(r => String(r[3] || '').trim() !== '');
-
-  const lLast = logSheet.getLastRow();
-  const logRows = lLast >= 2 ? logSheet.getRange(2, 1, lLast - 1, 8).getValues() : [];
-
-  const dateSet = new Set();
-  const statusLookup = {}; // rollNo -> { dateStr: 'P' | 'A' }
-
-  logRows.forEach(r => {
-    const d = normalizeDate_(r[1]);
-    const roll = String(r[4] || '').trim();
-    const st = String(r[6] || '').trim().toUpperCase();
-    if (!d || !roll) return;
-    dateSet.add(d);
-    if (!statusLookup[roll]) statusLookup[roll] = {};
-    if (st === 'PRESENT' || st === 'P') statusLookup[roll][d] = 'P';
-    else if (st === 'ABSENT' || st === 'A') statusLookup[roll][d] = 'A';
-  });
-
-  const dates = Array.from(dateSet).sort();
-  const header = ['S.No', 'Roll No', 'Student Name'].concat(dates);
-
-  const out = studentRows.map((sr, i) => {
-    const roll = String(sr[3] || '').trim();
-    const name = String(sr[4] || '').trim();
-    const map = statusLookup[roll] || {};
-    const dayCells = dates.map(d => map[d] || '');
-    return [i + 1, roll, name].concat(dayCells);
-  });
-
-  matrixSheet.clearContents();
-  matrixSheet.getRange(1, 1, 1, header.length).setValues([header]);
-  if (out.length > 0) {
-    matrixSheet.getRange(2, 1, out.length, header.length).setValues(out);
-  }
-  matrixSheet.setFrozenRows(1);
-}
-
-function getStudentAttendanceSummary_(rollNo) {
-  const sheet = ensureSheet_();
-  const today = todayStr_();
-  const yesterday = yesterdayStr_();
-  const values = sheet.getLastRow() >= 2
-    ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 8).getValues()
-    : [];
-
-  const records = [];
-  let name = '';
-  let batchNo = '';
-  let guide = '';
-
-  values.forEach(r => {
-    const rRoll = String(r[4] || '').trim().toUpperCase();
-    if (rRoll !== rollNo) return;
-    const d = normalizeDate_(r[1]);
-    const st = String(r[6] || '').trim();
-    name = name || String(r[5] || '').trim();
-    batchNo = batchNo || String(r[3] || '').trim();
-    guide = guide || String(r[2] || '').trim();
-    records.push({ date: d, status: st, remarks: String(r[7] || '').trim() });
-  });
-
-  const byDate = {};
-  records.forEach(rec => { if (rec.date) byDate[rec.date] = rec.status; });
-
-  const dates = Object.keys(byDate).sort().reverse();
-  let presentCount = 0;
-  let absentCount = 0;
-  dates.forEach(d => {
-    const s = String(byDate[d]).toLowerCase();
-    if (s === 'present' || s === 'p') presentCount++;
-    else if (s === 'absent' || s === 'a') absentCount++;
-  });
-
-  const totalDays = presentCount + absentCount;
-  const percentage = totalDays > 0 ? Number(((presentCount / totalDays) * 100).toFixed(1)) : 0;
-
-  return {
-    ok: true,
-    rollNo: rollNo,
-    name: name,
-    batchNo: batchNo,
-    guide: guide,
-    todayDate: today,
-    yesterdayDate: yesterday,
-    todayStatus: byDate[today] || 'Not Marked',
-    yesterdayStatus: byDate[yesterday] || 'Not Marked',
-    presentCount: presentCount,
-    absentCount: absentCount,
-    totalDays: totalDays,
-    percentage: percentage,
-    history: dates.map(d => ({ date: d, status: byDate[d] }))
-  };
-}
+  </script>
+</body>
+</html>
